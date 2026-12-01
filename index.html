@@ -22,7 +22,7 @@
 <section id="home" class="view active"><div class="grid"><div class="card"><div class="muted">Skladom</div><div class="stats" id="stockCount">–</div></div><div class="card"><div class="muted">Predané kusy</div><div class="stats" id="soldCount">–</div></div><div class="card"><div class="muted">Tržby</div><div class="stats" id="revenue">–</div></div></div><div class="card"><h3>Posledné predaje</h3><div id="latestSales" class="scroll"></div></div></section>
 <section id="artisans" class="view"><div class="card"><h2>Pridať remeselníka</h2><label>Meno / názov</label><input id="artisanName"><label>Kontakt</label><input id="artisanContact"><button id="saveArtisan">Uložiť</button></div><div class="card"><h3>Remeselníci</h3><div id="artisanList" class="scroll"></div></div></section>
 <section id="receive" class="view"><div class="card"><h2>Príjem výrobkov</h2><label>Remeselník</label><select id="receiveArtisan"></select><label>Názov výrobku</label><input id="productName"><label>Počet kusov</label><input id="receiveQty" type="number" min="1" value="1"><label>Cena remeselníka za kus (€)</label><input id="basePrice" type="number" min=".01" step=".01"><p class="muted" id="pricePreview">Predajná cena s 10 % prirážkou: –</p><button id="receiveBtn">Vytvoriť príjem (čaká na schválenie)</button><p id="receiveMsg"></p></div><div class="card"><h3>Čakajúce príjmy</h3><div id="pendingList" class="scroll"></div></div></section>
-<section id="stock" class="view"><div class="card"><h2>Skladové karty</h2><p><button class="secondary" id="printAllStock">Tlačiť celý sklad</button></p><p class="muted">Ceny môže meniť administrátor alebo účtovník. Vymazanie výrobku je povolené iba administrátorovi a len vtedy, ak výrobok nemá zaevidovaný predaj. Predajná cena sa automaticky počíta ako cena remeselníka + 10 %.</p><div id="stockList" class="scroll"></div></div></section>
+<section id="stock" class="view"><div class="card"><h2>Skladové karty</h2><p><button class="secondary" id="printAllStock">Tlačiť celý sklad</button> <button class="secondary" id="exportStockCSV">Exportovať celý sklad do CSV</button></p><p class="muted">Ceny môže meniť administrátor alebo účtovník. Vymazanie výrobku je povolené iba administrátorovi a len vtedy, ak výrobok nemá zaevidovaný predaj. Predajná cena sa automaticky počíta ako cena remeselníka + 10 %.</p><div id="stockList" class="scroll"></div></div></section>
 <section id="movements" class="view">
  <div class="card"><h2>Pridať vlastný alebo dodávateľský tovar</h2>
  <p class="muted">Tento príjem nie je komisný tovar remeselníka. Vlastníkom bude obchodík alebo uvedený dodávateľ.</p>
@@ -106,6 +106,39 @@ function printStockCard(id){
  <tr><td>${x.received_qty}</td><td>${x.sold_qty}</td><td>${x.stock_qty}</td><td>${money(x.artisan_price)}</td><td>${money(x.retail_price)}</td></tr></table>
  <p><b>Stav:</b> ${x.status==='active'?'Aktívny':x.status==='pending'?'Čaká na schválenie':'Zamietnutý'}</p>`);
 }
+function csvCell(value){
+ const s=String(value??'');
+ return '"'+s.replace(/"/g,'""')+'"';
+}
+async function exportStockCSV(){
+ const btn=$('exportStockCSV');
+ if(btn){btn.disabled=true;btn.textContent='Pripravujem CSV…'}
+ try{
+  // Načítame celý sklad priamo z databázy, nie iba aktuálne zobrazené riadky.
+  const {data,error}=await sb.from('products').select('*,artisans(name,legacy_code)').order('sku',{ascending:true});
+  if(error)throw error;
+  const headers=['Číslo remeselníka','Remeselník / vlastník','Číslo skladovej karty','Kód výrobku','Názov výrobku','Typ vlastníctva','Dodávateľ','Prijaté kusy','Predané kusy','Skladom kusov','Cena remeselníka / nákupná cena (€)','Predajná cena (€)','Stav','Dátum vytvorenia'];
+  const rows=(data||[]).map(x=>{
+   const artisan=x.artisans||{};
+   const artisanNo=artisan.legacy_code||'';
+   const owner=x.owner_type==='own'?'Obchodík':x.owner_type==='supplier'?(x.supplier_name||'Dodávateľ'):(artisan.name||'');
+   const cost=Number(x.artisan_price||0);
+   const retail=x.retail_price==null?(x.owner_type==='artisan'?Math.round(cost*1.1*100)/100:cost):Number(x.retail_price);
+   const sku=x.sku||x.legacy_code||'';
+   const card=(sku.match(/CARD-([^ -]+)/i)||[])[1]||'';
+   const typ=x.owner_type==='own'?'Vlastný':x.owner_type==='supplier'?'Dodávateľský':'Remeselnícky';
+   return [artisanNo,owner,card,sku,x.name,typ,x.supplier_name||'',x.received_qty,x.sold_qty,x.stock_qty,cost.toFixed(2),retail.toFixed(2),x.status,x.created_at?new Date(x.created_at).toLocaleString('sk-SK'):''];
+  });
+  const csv='\ufeff'+[headers,...rows].map(r=>r.map(csvCell).join(';')).join('\r\n');
+  const blob=new Blob([csv],{type:'text/csv;charset=utf-8;'});
+  const url=URL.createObjectURL(blob);
+  const a=document.createElement('a');a.href=url;a.download='remeselny-obchodik-cely-sklad-'+new Date().toISOString().slice(0,10)+'.csv';document.body.appendChild(a);a.click();a.remove();URL.revokeObjectURL(url);
+  alert('Export hotový: '+rows.length+' skladových kariet.');
+ }catch(e){alert('CSV export sa nepodaril: '+(e.message||e))}
+ finally{if(btn){btn.disabled=false;btn.textContent='Exportovať celý sklad do CSV'}}
+}
+$('exportStockCSV').onclick=exportStockCSV;
+
 async function printAllStock(){
  const w=window.open('','_blank');if(!w)return alert('Povoľte vyskakovacie okná pre túto stránku a skúste tlač znova.');
  w.document.write('<!doctype html><html lang="sk"><head><meta charset="utf-8"><title>Pripravujem tlač…</title></head><body>Pripravujem tlač…</body></html>');
